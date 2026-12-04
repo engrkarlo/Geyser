@@ -1,0 +1,89 @@
+name: Orion custom biomes build
+
+on:
+  push:
+    branches:
+      - orion/custom-biomes
+  workflow_dispatch:
+  schedule:
+    - cron: '23 3 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: orion-custom-biomes
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.repository == 'engrkarlo/Geyser'
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - name: Checkout integration branch
+        uses: actions/checkout@v4
+        with:
+          ref: orion/custom-biomes
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Integrate latest upstream in a disposable checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "Orion build"
+          git config user.email "orion-build@users.noreply.github.com"
+          git fetch https://github.com/GeyserMC/Geyser.git refs/heads/master
+          git rev-parse FETCH_HEAD > "$RUNNER_TEMP/upstream-sha"
+          git merge --no-edit FETCH_HEAD
+          git submodule sync --recursive
+          git submodule update --init --recursive
+      - name: Checkout pinned registry adapter
+        uses: actions/checkout@v4
+        with:
+          repository: darkcupid412/geyser-adapters
+          ref: 1088ce2e5e1c4347050a87ef9a5c52e4b9559835
+          path: .orion-adapters
+          persist-credentials: false
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Set up JDK 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build unpublished adapters
+        working-directory: .orion-adapters
+        shell: bash
+        run: |
+          set -euo pipefail
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          ./gradlew --no-daemon publishToMavenLocal
+          test -f "$HOME/.m2/repository/org/geysermc/geyser/adapters/paper-all/1.18-SNAPSHOT/paper-all-1.18-SNAPSHOT-all.jar"
+          test -f "$HOME/.m2/repository/org/geysermc/geyser/adapters/spigot-all/1.18-SNAPSHOT/spigot-all-1.18-SNAPSHOT-all.jar"
+      - name: Compile and test Geyser
+        run: ./gradlew --no-daemon -PorionLocalAdapters=true :core:test :spigot:build :spigot:shadowJar
+      - name: Verify distributable and record provenance
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp bootstrap/spigot/build/libs/Geyser-Spigot.jar dist/Geyser-Spigot.jar
+          jar tf dist/Geyser-Spigot.jar > "$RUNNER_TEMP/jar-entries"
+          grep -F 'org/geysermc/geyser/api/event/lifecycle/GeyserDefineCustomBiomesEvent.class' "$RUNNER_TEMP/jar-entries"
+          grep -F 'org/geysermc/geyser/registry/populator/CustomBiomeRegistryPopulator.class' "$RUNNER_TEMP/jar-entries"
+          grep -F 'org/geysermc/geyser/adapters/paper/v774/WorldAdapter_v774.class' "$RUNNER_TEMP/jar-entries"
+          printf 'Upstream: %s\nIntegration: %s\nAdapter: %s\n' "$(cat "$RUNNER_TEMP/upstream-sha")" "$(git rev-parse HEAD)" "$(git -C .orion-adapters rev-parse HEAD)" > dist/build-info.txt
+          (cd dist && sha256sum Geyser-Spigot.jar > SHA256SUMS)
+      - name: Upload validated build
+        uses: actions/upload-artifact@v4
+        with:
+          name: OrionGeyser-Spigot
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30

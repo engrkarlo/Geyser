@@ -26,7 +26,13 @@ dependencies {
 }
 
 repositories {
-    // mavenLocal()
+    // Only consume locally built adapters when explicitly requested by the Orion build.
+    if (providers.gradleProperty("orionLocalAdapters").orNull == "true") {
+        exclusiveContent {
+            forRepository { mavenLocal() }
+            filter { includeGroup("org.geysermc.geyser.adapters") }
+        }
+    }
 
     mavenCentral()
 
